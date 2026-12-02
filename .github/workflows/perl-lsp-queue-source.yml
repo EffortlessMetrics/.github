@@ -1,0 +1,67 @@
+name: Perl LSP queue source integrity
+
+on: [pull_request, merge_group]
+
+permissions:
+  actions: read
+  checks: read
+  contents: read
+  pull-requests: read
+
+jobs:
+  verify-source:
+    name: Perl LSP queue source integrity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Identify the defining policy generation
+        id: identity
+        env:
+          POLICY_REPOSITORY: ${{ job.workflow_repository }}
+          POLICY_PATH: ${{ job.workflow_file_path }}
+          POLICY_REVISION: ${{ job.workflow_sha }}
+          POLICY_CHECK_RUN_ID: ${{ job.check_run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$POLICY_REPOSITORY" == EffortlessMetrics/.github ]]
+          [[ "$POLICY_PATH" == .github/workflows/perl-lsp-queue-source.yml ]]
+          [[ "$POLICY_REVISION" =~ ^[0-9a-f]{40}$ && "$POLICY_REVISION" != 0000000000000000000000000000000000000000 ]]
+          [[ "$POLICY_CHECK_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$GITHUB_REPOSITORY" == EffortlessMetrics/perl-lsp-swarm && "$GITHUB_REPOSITORY_ID" == 1244101844 ]]
+          [[ "$GITHUB_EVENT_NAME" == pull_request || "$GITHUB_EVENT_NAME" == merge_group ]]
+      - name: Check out the defining policy commit
+        id: policy
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: EffortlessMetrics/.github
+          ref: ${{ job.workflow_sha }}
+          path: policy-source
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Verify the product source inventory
+        id: verify
+        working-directory: policy-source
+        env:
+          POLICY_REPOSITORY: ${{ job.workflow_repository }}
+          POLICY_PATH: ${{ job.workflow_file_path }}
+          POLICY_REVISION: ${{ job.workflow_sha }}
+          POLICY_CHECK_RUN_ID: ${{ job.check_run_id }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -IB .github/queue-policy/verify.py
+      - name: Require completed verification for this exact policy and attempt
+        if: always()
+        shell: bash
+        env:
+          POLICY_REVISION: ${{ job.workflow_sha }}
+          IDENTITY: ${{ steps.identity.outcome }}
+          CHECKOUT: ${{ steps.policy.outcome }}
+          VERIFIED: ${{ steps.verify.outcome }}
+          RESULT: ${{ steps.verify.outputs.result }}
+          REVISION: ${{ steps.verify.outputs.policy }}
+          SUBJECT: ${{ steps.verify.outputs.subject }}
+        run: |
+          set -euo pipefail
+          [[ "$IDENTITY" == success && "$CHECKOUT" == success && "$VERIFIED" == success ]]
+          [[ "$RESULT" == source_verified && -n "$REVISION" && "$REVISION" == "$POLICY_REVISION" ]]
+          [[ "$SUBJECT" == "$GITHUB_EVENT_NAME:$GITHUB_SHA:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT" ]]
