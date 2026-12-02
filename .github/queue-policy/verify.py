@@ -113,12 +113,19 @@ def evaluate(api, s, policy):
             require(s["phase"] == "merge_group", "unknown phase")
             return "installation_group", install_entry(api, s, install)
     require(s["phase"] in {"pull_request", "merge_group"}, "unknown phase")
-    revisions = [s["base"], s["head"]]
+    base = inventory.snapshot(api, s["base"])
+    head = inventory.snapshot(api, s["head"])
+    require(base.generation == head.generation == policy["steady_generation"],
+            "product source differs from the reviewed generation")
+    # The generation permits the original or any one valid sentence. Once a
+    # sentence is present on the verified base, its actual blob is immutable.
+    require(base.note_blob == inventory.DOC_BLOB or head.note_blob == base.note_blob,
+            "landed field note was removed or replaced")
     if s["phase"] == "pull_request":
-        revisions.append(s["preview"])
-    for revision in revisions:
-        require(inventory.fingerprint(api, revision) == policy["steady_generation"],
+        preview = inventory.snapshot(api, s["preview"])
+        require(preview.generation == policy["steady_generation"],
                 "product source differs from the reviewed generation")
+        require(preview.note_blob == head.note_blob, "preview field note differs from the admitted head")
     return "steady", ""
 
 

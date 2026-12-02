@@ -7,6 +7,7 @@ their Git identities. Changed producers require independent exact-generation rev
 import base64
 import hashlib
 import re
+from typing import NamedTuple
 
 PREFIX = "/repos/EffortlessMetrics/perl-lsp-swarm"
 GENERATION = b"perl-lsp-producer-inventory.v1\0"
@@ -86,28 +87,38 @@ def prose_blob(api, entry):
     return sha
 
 
+class Snapshot(NamedTuple):
+    generation: str
+    note_blob: str | None
+
+
 def projected_tree(api, tree, depth):
     entries, rows = read_tree(api, tree)
+    note_blob = None
     for index, entry in enumerate(entries):
         name, mode, sha = rows[index]
         if depth < len(DOC_DIR) and entry["path"] == DOC_DIR[depth] and mode == "040000":
-            sha = projected_tree(api, sha, depth + 1)
+            sha, note_blob = projected_tree(api, sha, depth + 1)
         elif depth == len(DOC_DIR) and entry["path"] == DOC_FILE and mode == "100644":
+            note_blob = sha
             sha = prose_blob(api, entry)
         rows[index] = name, mode, sha
-    return tree_oid(rows)
+    return tree_oid(rows), note_blob
 
 
-def fingerprint(api, commit):
-    """Return a SHA-256 versioned inventory digest of this immutable product commit.
+def snapshot(api, commit):
+    """Read the normalized generation and actual field-note blob in one traversal.
 
-    Reads at most one commit, three nonrecursive trees and one bounded blob. No
-    candidate executable is loaded. An unreadable/incomplete response raises.
-    The caller owns generation approval and any verifier-local immutable cache.
+    Reads at most one commit, three nonrecursive trees and one bounded blob.
     """
     oid(commit)
     data = api.get(f"{PREFIX}/git/commits/{commit}")
     require(isinstance(data, dict) and data.get("sha") == commit and isinstance(data.get("tree"), dict),
             "commit/tree identity unavailable")
-    tree = projected_tree(api, oid(data["tree"].get("sha")), 0)
-    return hashlib.sha256(GENERATION + bytes.fromhex(tree)).hexdigest()
+    tree, note_blob = projected_tree(api, oid(data["tree"].get("sha")), 0)
+    return Snapshot(hashlib.sha256(GENERATION + bytes.fromhex(tree)).hexdigest(), note_blob)
+
+
+def fingerprint(api, commit):
+    """The protected manifest's versioned inventory digest for one exact commit."""
+    return snapshot(api, commit).generation

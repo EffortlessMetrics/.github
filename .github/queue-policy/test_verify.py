@@ -1,4 +1,5 @@
 """Exercise the independent workflow, closed generations and exact transition."""
+import base64
 import copy
 import json
 import os
@@ -77,6 +78,59 @@ class Policy(unittest.TestCase):
                 add_tree(f,[sha],"3")
                 with self.subTest(phase=phase,rev=sha),self.assertRaisesRegex(ValueError,"differs"):
                     self.evaluate(f,policy)
+
+    def test_steady_field_note_transitions(self):
+        original = b"A reviewed field note.\n"
+        first = original + b"\nA canary was observed.\n"
+        replacement = original + b"\nAnother canary was observed.\n"
+
+        def register(f, commit, content):
+            blob = inventory.git_oid(b"blob", content)
+            f.rows[subject.TARGET + "/git/blobs/" + blob] = {
+                "sha": blob, "size": len(content), "encoding": "base64",
+                "content": base64.b64encode(content).decode(),
+            }
+            row = dict(path=inventory.DOC_FILE, mode="100644", type="blob", sha=blob, size=len(content))
+            for name in [*reversed(inventory.DOC_DIR), None]:
+                tree = inventory.tree_oid([(row["path"].encode(), row["mode"], row["sha"])])
+                f.rows[subject.TARGET + "/git/trees/" + tree] = {"sha": tree, "truncated": False, "tree": [row]}
+                if name is not None:
+                    row = dict(path=name, mode="040000", type="tree", sha=tree)
+            f.rows[subject.TARGET + "/git/commits/" + commit]["tree"] = {"sha": tree}
+
+        with patch.object(inventory, "DOC_BYTES", len(original)), patch.object(
+            inventory, "DOC_BLOB", inventory.git_oid(b"blob", original)
+        ):
+            for phase in ("pull_request", "merge_group"):
+                f, policy = self.setup_case(phase)
+                register(f, B, original)
+                policy["steady_generation"] = inventory.fingerprint(f, B)
+                cases = [
+                    ("unchanged original", original, original, original, True),
+                    ("first append", original, first, first, True),
+                    ("unchanged landed sentence", first, first, first, True),
+                    ("replace landed sentence", first, replacement, replacement, False),
+                    ("remove landed sentence", first, original, original, False),
+                ]
+                if phase == "pull_request":
+                    cases.extend([
+                        ("different new sentences on H/P", original, first, replacement, False),
+                        ("preview lost H append", original, first, original, False),
+                        ("only preview appended", original, original, first, False),
+                        ("only H replaced landed sentence", first, replacement, first, False),
+                        ("only preview removed landed sentence", first, first, original, False),
+                    ])
+                for description, base_content, head_content, preview_content, accepted in cases:
+                    with self.subTest(phase=phase, case=description):
+                        register(f, B, base_content)
+                        register(f, H, head_content)
+                        register(f, P, preview_content)
+                        register(f, G, head_content)
+                        if accepted:
+                            self.assertEqual(self.evaluate(f, policy)["mode"], "steady")
+                        else:
+                            with self.assertRaisesRegex(ValueError, "field note"):
+                                self.evaluate(f, policy)
 
     def test_transition_accepts_only_the_named_installation_in_either_phase(self):
         for phase in ("pull_request","merge_group"):

@@ -11,6 +11,8 @@ permissions:
 jobs:
   verify-source:
     name: Perl LSP queue source integrity
+    # Publication must not allocate this job inside the policy repository itself.
+    if: github.repository_id != '1176803099'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
