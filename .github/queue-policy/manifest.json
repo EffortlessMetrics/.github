@@ -1,6 +1,11 @@
 {
-  "schema": 1,
+  "schema": 2,
   "product_id": 1244101844,
   "steady_generation": "c346526c9d76b1b7cf79b3ed3a12aa62f465a57ae056c55eb7c4e98ee962ccfc",
-  "installation": null
+  "installation": {
+    "base": "c0f1524410e458fc11ecfcec447d89f3155cb3bd",
+    "base_tree": "64066fe48ca3d4c82ff48bda2cdd033fb2e4a53b",
+    "head": "5945433822c0bceac2bcbc863b978a2cec139fad",
+    "tree": "34b43fdf2c89a6ccfc4625e25c09f8f57058c039"
+  }
 }

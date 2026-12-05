@@ -37,6 +37,8 @@ class API:
             rf'/branches/main|/git/(?:commits|trees|blobs)/{OID}|/pulls/{NUMBER}|/check-runs/{NUMBER}'
             rf'|/git/ref/(?:heads%2Fmain|pull%2F{NUMBER}%2F(?:head|merge)'
             r'|heads%2Fgh-readonly-queue%2Fmain%2F[A-Za-z0-9_.-]{1,160})'
+            rf'|/pulls\?state=all&base=main&head=EffortlessMetrics%3Acodex%2F19326-native-queue-(?:bootstrap|rollback)-{OID}&per_page=2'
+            rf'|/commits/{OID}/pulls\?per_page=2'
             rf'|/actions/runs/{NUMBER}(?:/attempts/{NUMBER}(?:/jobs\?per_page=100&page={NUMBER})?)?'
         )
         require(isinstance(path, str) and '..' not in path and (path in (TARGET, SOURCE)

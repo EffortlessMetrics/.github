@@ -12,6 +12,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import inventory
+import transition
 import subject
 
 
@@ -70,6 +71,7 @@ def install_entry(api, s, install):
     entry = con["nodes"][0]
     pr = entry["pullRequest"]
     n, h, b = install["number"], install["head"], install["base"]
+    require(s["ref"] == f"refs/heads/gh-readonly-queue/main/pr-{n}-{b}", "queue ref names a different PR or base")
     require(type(entry["position"]) is int and entry["position"] == 1 and entry["id"]
             and entry["state"] in {"AWAITING_CHECKS", "MERGEABLE", "LOCKED"}
             and entry["baseCommit"]["oid"] == b and entry["headCommit"]["oid"] == s["head"]
@@ -89,10 +91,17 @@ def install_entry(api, s, install):
 
 def evaluate(api, s, policy):
     require(set(policy) == {"schema", "product_id", "steady_generation", "installation"}
-            and policy["schema"] == 1 and policy["product_id"] == subject.PRODUCT_ID
+            and type(policy["schema"]) is int and policy["schema"] in (1, 2) and policy["product_id"] == subject.PRODUCT_ID
             and re.fullmatch("[0-9a-f]{64}", policy["steady_generation"]), "invalid protected manifest")
     install = policy["installation"]
-    if install is not None:
+    if policy["schema"] == 2:
+        edge = transition.coordinates(api, s, install, policy["steady_generation"])
+        if edge is not None:
+            mode, member = edge
+            entry = install_entry(api, s, member) if s["phase"] == "merge_group" else ""
+            return mode, (member, entry)
+        require(s["phase"] == "merge_group", "ordinary PR has no independent source receipt")
+    elif install is not None:
         require(set(install) == {"base", "base_tree", "number", "pr_node_id", "head", "preview", "tree"}
                 and all(subject.oid(install[k]) for k in ("base", "base_tree", "head", "preview", "tree"))
                 and len({install["base"], install["head"], install["preview"]}) == 3
@@ -126,6 +135,9 @@ def evaluate(api, s, policy):
         require(preview.generation == policy["steady_generation"],
                 "product source differs from the reviewed generation")
         require(preview.note_blob == head.note_blob, "preview field note differs from the admitted head")
+    if policy["schema"] == 2:
+        member = transition.steady_member(api, s)
+        return "steady", (member, install_entry(api, s, member))
     return "steady", ""
 
 
@@ -136,6 +148,12 @@ def verify(api, policy, event, env, checkout):
     require(after == before, "subject or policy changed during verification")
     if decision[0] == "installation_group":
         require(install_entry(api, after, policy["installation"]) == decision[1], "installation queue entry changed")
+    if decision[0] in ("forward", "rollback"):
+        require(before["run_attempt"] == 1 and (
+            before["phase"] == "merge_group" or event["action"] == "opened"
+        ), "transition requires a fresh opening or group attempt")
+    if policy["schema"] == 2:
+        require(evaluate(api, after, policy) == decision, "transition subject or membership changed")
     revision = before["preview"] if before["phase"] == "pull_request" else before["head"]
     stamp = f"{before['phase']}:{revision}:{before['run_id']}:{before['run_attempt']}"
     return {"result": "source_verified", "policy": before["policy_sha"], "subject": stamp, "mode": decision[0]}

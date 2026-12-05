@@ -11,8 +11,18 @@ permissions:
 jobs:
   verify-source:
     name: Perl LSP queue source integrity
-    # Publication must not allocate this job inside the policy repository itself.
-    if: github.repository_id != '1176803099'
+    # Ordinary PRs produce no source receipt. A mandatory native G always verifies.
+    if: >-
+      github.repository == 'EffortlessMetrics/perl-lsp-swarm' && github.repository_id == '1244101844' &&
+      (github.event_name == 'merge_group' ||
+       (github.event_name == 'pull_request' && github.event.action == 'opened' &&
+        github.run_attempt == '1' && github.event.pull_request.draft == false &&
+        github.event.pull_request.base.repo.id == 1244101844 && github.event.pull_request.base.ref == 'main' &&
+        github.event.pull_request.head.repo.id == 1244101844 &&
+        ((github.event.pull_request.base.sha == 'c0f1524410e458fc11ecfcec447d89f3155cb3bd' &&
+          github.event.pull_request.head.sha == '5945433822c0bceac2bcbc863b978a2cec139fad' &&
+          github.event.pull_request.head.ref == format('codex/19326-native-queue-bootstrap-{0}', github.event.pull_request.head.sha)) ||
+         github.event.pull_request.head.ref == format('codex/19326-native-queue-rollback-{0}', github.event.pull_request.head.sha))))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
