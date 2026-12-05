@@ -39,7 +39,7 @@ QUEUE = """query InstallationQueue {
   repository(owner:"EffortlessMetrics", name:"perl-lsp-swarm") {
     id databaseId mergeQueue(branch:"main") {
       id configuration { maximumEntriesToBuild minimumEntriesToMerge maximumEntriesToMerge mergeMethod mergingStrategy }
-      entries(first:1) { totalCount pageInfo { hasNextPage } nodes {
+      entries(first:100) { totalCount pageInfo { hasNextPage } nodes {
         id position state baseCommit { oid } headCommit { oid } pullRequest {
           id number headRefOid baseRefOid isDraft state headRepository { id }
           isInMergeQueue mergeQueueEntry { id mergeQueue { id } }
@@ -55,8 +55,8 @@ def require(ok, reason):
         raise ValueError("Policy source NOT_PROVEN: " + reason)
 
 
-def install_entry(api, s, install):
-    """Allow only the one reviewed installation PR in an otherwise empty queue."""
+def group_entry(api, s, member, *, allow_waiting=False):
+    """Verify the built entry. Cutover and rollback also require an empty tail."""
     repo = api.queue()
     queue = repo["mergeQueue"]
     require(repo["databaseId"] == subject.PRODUCT_ID and queue and queue["id"], "no verified product queue")
@@ -64,28 +64,46 @@ def install_entry(api, s, install):
     require(all(type(config[k]) is int and config[k] == 1 for k in
                 ("maximumEntriesToBuild", "minimumEntriesToMerge", "maximumEntriesToMerge"))
             and config["mergeMethod"] == "SQUASH" and config["mergingStrategy"] == "ALLGREEN",
-            "installation requires the reviewed singleton queue")
+            "expected the reviewed singleton queue configuration")
     con = queue["entries"]
-    require(type(con["totalCount"]) is int and con["totalCount"] == len(con["nodes"]) == 1
-            and con["pageInfo"]["hasNextPage"] is False, "ambiguous installation group")
-    entry = con["nodes"][0]
+    rows = con["nodes"]
+    require(isinstance(rows, list) and type(con["totalCount"]) is int
+            and 1 <= len(rows) == con["totalCount"] <= 100 and con["pageInfo"]["hasNextPage"] is False,
+            "incomplete native queue")
+    require(allow_waiting or len(rows) == 1, "transition requires an otherwise empty queue")
+    entry = rows[0]
+    entries = {entry["id"]}
+    members = {entry["pullRequest"]["id"]}
+    numbers = {entry["pullRequest"]["number"]}
+    for position, row in enumerate(rows[1:], start=2):
+        waiting = row["pullRequest"]
+        require(type(row["position"]) is int and row["position"] == position
+                and row["state"] == "QUEUED" and row["baseCommit"] is None and row["headCommit"] is None
+                and row["id"] and row["id"] not in entries and waiting["id"] and waiting["id"] not in members
+                and subject.number(waiting["number"]) and waiting["number"] not in numbers
+                and waiting["isInMergeQueue"] is True and waiting["mergeQueueEntry"]["id"] == row["id"]
+                and waiting["mergeQueueEntry"]["mergeQueue"]["id"] == queue["id"],
+                "additional queue entry is not a distinct waiting PR")
+        entries.add(row["id"])
+        members.add(waiting["id"])
+        numbers.add(waiting["number"])
     pr = entry["pullRequest"]
-    n, h, b = install["number"], install["head"], install["base"]
+    n, h, b = member["number"], member["head"], member["base"]
     require(s["ref"] == f"refs/heads/gh-readonly-queue/main/pr-{n}-{b}", "queue ref names a different PR or base")
     require(type(entry["position"]) is int and entry["position"] == 1 and entry["id"]
             and entry["state"] in {"AWAITING_CHECKS", "MERGEABLE", "LOCKED"}
             and entry["baseCommit"]["oid"] == b and entry["headCommit"]["oid"] == s["head"]
-            and type(pr["number"]) is int and pr["number"] == n and pr["id"] == install["pr_node_id"]
+            and type(pr["number"]) is int and pr["number"] == n and pr["id"] == member["pr_node_id"]
             and pr["headRefOid"] == h and pr["baseRefOid"] == b and pr["headRepository"]["id"] == repo["id"]
             and pr["state"] == "OPEN" and pr["isDraft"] is False and pr["isInMergeQueue"] is True
             and pr["mergeQueueEntry"]["id"] == entry["id"] and pr["mergeQueueEntry"]["mergeQueue"]["id"] == queue["id"],
-            "native group is not the reviewed installation member")
+            "native group does not match the reviewed member")
     p = subject.ref_oid(api, f"refs/pull/{n}/merge")
-    require(subject.ref_oid(api, f"refs/pull/{n}/head") == h and p == install["preview"],
-            "installation PR head or preview moved")
+    require(subject.ref_oid(api, f"refs/pull/{n}/head") == h and p == member["preview"],
+            "reviewed PR head or preview moved")
     preview = subject.commit(api, subject.TARGET, p)
-    require([r["sha"] for r in preview["parents"]] == [b, h] and preview["tree"]["sha"] == install["tree"],
-            "installation preview was not built from the reviewed inputs")
+    require([r["sha"] for r in preview["parents"]] == [b, h] and preview["tree"]["sha"] == member["tree"],
+            "preview was not built from the reviewed inputs")
     return entry["id"]
 
 
@@ -99,7 +117,7 @@ def evaluate(api, s, policy):
         if edge is not None:
             mode, member = edge
             transition.original_checks(api)
-            entry = install_entry(api, s, member) if s["phase"] == "merge_group" else ""
+            entry = group_entry(api, s, member) if s["phase"] == "merge_group" else ""
             return mode, (member, entry)
         require(s["phase"] == "merge_group", "ordinary PR has no independent source receipt")
     elif install is not None:
@@ -121,7 +139,7 @@ def evaluate(api, s, policy):
                         "different installation PR, head or tested preview")
                 return "installation_pr", pr["node_id"]
             require(s["phase"] == "merge_group", "unknown phase")
-            return "installation_group", install_entry(api, s, install)
+            return "installation_group", group_entry(api, s, install)
     require(s["phase"] in {"pull_request", "merge_group"}, "unknown phase")
     base = inventory.snapshot(api, s["base"])
     head = inventory.snapshot(api, s["head"])
@@ -138,7 +156,7 @@ def evaluate(api, s, policy):
         require(preview.note_blob == head.note_blob, "preview field note differs from the admitted head")
     if policy["schema"] == 2:
         member = transition.steady_member(api, s)
-        return "steady", (member, install_entry(api, s, member))
+        return "steady", (member, group_entry(api, s, member, allow_waiting=True))
     return "steady", ""
 
 
@@ -148,7 +166,7 @@ def verify(api, policy, event, env, checkout):
     after = subject.resolve(api, event, env, checkout)
     require(after == before, "subject or policy changed during verification")
     if decision[0] == "installation_group":
-        require(install_entry(api, after, policy["installation"]) == decision[1], "installation queue entry changed")
+        require(group_entry(api, after, policy["installation"]) == decision[1], "installation queue entry changed")
     if decision[0] in ("forward", "rollback"):
         require(before["run_attempt"] == 1 and (
             before["phase"] == "merge_group" or event["action"] == "opened"

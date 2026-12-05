@@ -165,3 +165,49 @@ class Bridge(unittest.TestCase):
             verify.evaluate(self.f,self.s,self.policy)
         with self.assertRaisesRegex(ValueError,"ordinary PR"):
             verify.evaluate(self.f,{**self.s,"phase":"pull_request"},self.policy)
+
+    @staticmethod
+    def waiting_successor():
+        return dict(id="second", position=2, state="QUEUED", baseCommit=None, headCommit=None,
+                       pullRequest=dict(number=N+1, id="PR_second", isInMergeQueue=True,
+                                        mergeQueueEntry=dict(id="second", mergeQueue=dict(id="Q"))))
+
+    def test_waiting_successor_can_arrive_during_steady_receipt(self):
+        self.policy["installation"] = dict(self.pin, base="f"*40)
+        add_tree(self.f, [B, H, P, G], "1")
+        initial = self.f.queue_data
+        queued = deepcopy(initial)
+        connection = queued["mergeQueue"]["entries"]
+        first = connection["nodes"][0]
+        waiting = self.waiting_successor()
+        connection.update(totalCount=2, nodes=[first, waiting])
+
+        def receipt():
+            return verify.verify(self.f, self.policy, self.f.event, self.f.env, self.f.root)
+
+        with patch.object(self.f, "queue", side_effect=[initial, queued]):
+            result = receipt()
+        self.assertEqual(result["result"], "source_verified")
+        self.assertEqual(result["subject"], f"merge_group:{G}:{self.s['run_id']}:{self.s['run_attempt']}")
+        self.assertEqual(result["mode"], "steady")
+
+        for component, change in ((waiting, dict(headCommit=dict(oid=G))), (waiting, dict(state="AWAITING_CHECKS")),
+                                  (waiting, dict(position=1)), (waiting, dict(baseCommit=dict(oid=B))),
+                                  (waiting["pullRequest"], dict(number=N)), (first, dict(headCommit=dict(oid=H))),
+                                  (connection, dict(totalCount=3)), (connection["pageInfo"], dict(hasNextPage=True))):
+            with self.subTest(change=change), patch.dict(component, change), patch.object(
+                self.f, "queue", side_effect=[initial, queued]
+            ), self.assertRaises(ValueError):
+                receipt()
+
+        with patch.dict(first, id="replacement"), patch.dict(first["pullRequest"]["mergeQueueEntry"], id="replacement"), patch.object(
+            self.f, "queue", side_effect=[initial, queued]
+        ), self.assertRaisesRegex(ValueError, "membership changed"):
+            receipt()
+
+    def test_transition_rejects_waiting_successor(self):
+        connection = self.f.queue_data["mergeQueue"]["entries"]
+        connection["nodes"].append(self.waiting_successor())
+        connection["totalCount"] = 2
+        with self.assertRaisesRegex(ValueError, "otherwise empty queue"):
+            verify.evaluate(self.f, self.s, self.policy)
