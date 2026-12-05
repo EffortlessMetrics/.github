@@ -28,6 +28,34 @@ class Bridge(unittest.TestCase):
         self.current["head"]["ref"] = transition.branch_for("forward", H)
         self.register(self.current)
         self.s = self.f.resolve()
+        self.rule_path = subject.TARGET + "/rules/branches/main"
+        self.rule = dict(type="required_status_checks", ruleset_id=16664791, ruleset_source_type="Repository",
+                         ruleset_source=subject.PRODUCT, parameters=dict(strict_required_status_checks_policy=False,
+                         do_not_enforce_on_create=False, required_status_checks=[
+                             dict(context=c, integration_id=15368) for c in sorted(transition.FIVE)]))
+        self.f.rows[self.rule_path] = [self.rule]
+
+    def test_original_five_cannot_be_replaced_by_another_layer_or_an_unpinned_issuer(self):
+        # Stronger/additional requirements coexist with the original five.
+        self.rule["parameters"]["strict_required_status_checks_policy"] = True
+        self.rule["parameters"]["required_status_checks"].append(dict(context="another required check"))
+        self.f.rows[self.rule_path].append(dict(type="required_status_checks", ruleset_id=7,
+                ruleset_source_type="Organization", ruleset_source="EffortlessMetrics",
+                parameters=deepcopy(self.rule["parameters"])))
+        self.assertEqual(verify.evaluate(self.f,self.s,self.policy)[0], "forward")
+        for change in (dict(context="replacement"), dict(integration_id=None), dict(integration_id=-1),
+                       dict(integration_id=42), dict(integration_id="15368")):
+            check = self.rule["parameters"]["required_status_checks"][0]
+            with self.subTest(change=change), patch.dict(check, change), self.assertRaises(ValueError):
+                verify.evaluate(self.f,self.s,self.policy)
+        for changes in (dict(ruleset_id=8), dict(ruleset_source="Other/repo"), dict(ruleset_source_type="Organization")):
+            with patch.dict(self.rule, changes), self.assertRaises(ValueError):
+                verify.evaluate(self.f,self.s,self.policy)
+        with patch.dict(self.rule["parameters"], do_not_enforce_on_create=True), self.assertRaises(ValueError):
+            verify.evaluate(self.f,self.s,self.policy)
+        with patch.dict(self.f.rows,{self.rule_path:[self.rule]*30}), self.assertRaisesRegex(ValueError,"incomplete"):
+            verify.evaluate(self.f,self.s,self.policy)
+
 
     def register(self, pr):
         branch = pr["head"]["ref"]

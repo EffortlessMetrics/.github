@@ -34,7 +34,7 @@ class API:
     """GET only, restricted to GitHub's product and policy repository routes."""
     def get(self, path):
         product_read = (
-            rf'/branches/main|/git/(?:commits|trees|blobs)/{OID}|/pulls/{NUMBER}|/check-runs/{NUMBER}'
+            rf'/branches/main|/rules/branches/main|/git/(?:commits|trees|blobs)/{OID}|/pulls/{NUMBER}|/check-runs/{NUMBER}'
             rf'|/git/ref/(?:heads%2Fmain|pull%2F{NUMBER}%2F(?:head|merge)'
             r'|heads%2Fgh-readonly-queue%2Fmain%2F[A-Za-z0-9_.-]{1,160})'
             rf'|/pulls\?state=all&base=main&head=EffortlessMetrics%3Acodex%2F19326-native-queue-(?:bootstrap|rollback)-{OID}&per_page=2'

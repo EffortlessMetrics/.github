@@ -98,6 +98,7 @@ def evaluate(api, s, policy):
         edge = transition.coordinates(api, s, install, policy["steady_generation"])
         if edge is not None:
             mode, member = edge
+            transition.original_checks(api)
             entry = install_entry(api, s, member) if s["phase"] == "merge_group" else ""
             return mode, (member, entry)
         require(s["phase"] == "merge_group", "ordinary PR has no independent source receipt")

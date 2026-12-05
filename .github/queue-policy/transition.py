@@ -11,6 +11,36 @@ def require(ok, reason):
     subject.require(ok, reason)
 
 
+FIVE = frozenset((
+    "Compile All Targets (bit-rot guard)", "Conflict marker check", "validate-title",
+    "Perl LSP Rust Small Result", "ripr+ New Gap Gate",
+))
+
+
+def original_checks(api):
+    # GitHub returns active rules across all layers. Only the reviewed repository
+    # rule can establish this floor. All additional GitHub requirements still apply.
+    rows = api.get(subject.TARGET + "/rules/branches/main")
+    require(isinstance(rows, list) and len(rows) < 30, "incomplete effective main rules")
+    matches = [rule for rule in rows if rule["type"] == "required_status_checks"
+               and rule["ruleset_id"] == 16664791 and rule["ruleset_source_type"] == "Repository"
+               and rule["ruleset_source"] == subject.PRODUCT]
+    require(len(matches) == 1, "missing or ambiguous original status-check rule")
+    params = matches[0]["parameters"]
+    require(set(params) == {"strict_required_status_checks_policy", "do_not_enforce_on_create", "required_status_checks"}
+            and type(params["strict_required_status_checks_policy"]) is bool
+            and params["do_not_enforce_on_create"] is False, "unknown or weaker status-check policy")
+    checks = params["required_status_checks"]
+    require(isinstance(checks, list), "incomplete required status checks")
+    selected = []
+    for check in checks:
+        if check["context"] in FIVE:
+            require(type(check.get("integration_id")) is int and check["integration_id"] == 15368,
+                    "wrong original required check issuer")
+            selected.append(check["context"])
+    require(len(selected) == len(FIVE) and set(selected) == FIVE, "missing or ambiguous original five checks")
+
+
 def branch_for(mode, head):
     prefix = "bootstrap" if mode == "forward" else "rollback"
     return f"codex/19326-native-queue-{prefix}-{head}"
