@@ -206,3 +206,40 @@ test('native result requires a live singleton, exact refs, matching metadata and
   ]) assert.ok((await runQueue({changeObservation})).failures.length);
   assert.ok((await runQueue({activity:[]})).failures.length);
 });
+test('document current default draft behavior and unsupported refresh events', async () => {
+  for (const action of ['opened','reopened','synchronize']) {
+    await runPr(queuePr({draft:true,labels:[]}), (_pr,_parents,ctx) => {ctx.payload.action=action;});
+    await assert.rejects(runPr(queuePr({draft:true,labels:[],title:'unticketed'}), (_pr,_parents,ctx) => {ctx.payload.action=action;}), /Missing issue/);
+  }
+  for (const action of ['edited','labeled','ready_for_review']) {
+    await assert.rejects(runPr(queuePr(), (_pr,_parents,ctx) => {ctx.payload.action=action;}));
+  }
+});
+
+test('same-head change after G completion requires a new observation', async () => {
+  const pr = queuePr();
+  const before = await runQueue({currentPr:pr});
+  assert.deepEqual(before.failures, []);
+  const h = pr.head.sha;
+  pr.title = 'missing ticket';
+  assert.equal(pr.head.sha, h);
+  assert.deepEqual(before.failures, []); // saved receipt does not update itself
+  assert.match((await runQueue({currentPr:pr})).failures.join(' '), /no issue reference/);
+});
+
+test('ordinary event workflow envelope has one read-only metadata step and no other jobs', () => {
+  const pathToWorkflow = path.join(__dirname, '..', '.github', 'workflows', 'perl-lsp-title.yml');
+  const raw = fs.readFileSync(pathToWorkflow,'utf8');
+  const mark = '          script: |\n';
+  const [prefix,body,...rest] = raw.split(mark);
+  assert.equal(rest.length, 0);
+  assert.deepEqual(prefix.trimEnd().split('\n'), [
+    'name: Protected Perl LSP title','on:','  pull_request:','  merge_group:',
+    'permissions:','  contents: read','  pull-requests: read','jobs:','  title:',
+    '    name: validate-title','    runs-on: ubuntu-24.04','    timeout-minutes: 5',
+    '    steps:','      - name: Validate live title and subject',
+    '        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3',
+    '        with:',
+  ]);
+  assert.ok(body.split('\n').every(l => l.trim() === '' || l.startsWith('            ')));
+});
