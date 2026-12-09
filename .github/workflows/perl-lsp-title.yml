@@ -1,0 +1,287 @@
+name: Protected Perl LSP title
+on:
+  pull_request:
+  merge_group:
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  title:
+    name: validate-title
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Validate live title and subject
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3
+        with:
+          script: |
+            'use strict';
+
+            // Shared title policy, byte-identical to pr-title-check.yml so the
+            // queue path and PR path cannot drift. Pure: never mutates state.
+            const RELEASE_STAMP = /^v?\d+\.\d+\.\d+$/;
+            const ISSUE_REFERENCE = /\B#(\d+)\b/g;
+
+            const labelsOf = (pr) => {
+              const labels = pr.labels || [];
+              return labels.map((label) => (typeof label === 'string' ? label : label.name));
+            };
+            const loginOf = (pr) =>
+              (pr.user && pr.user.login) || (pr.author && pr.author.login) || '';
+
+            const validateTitle = (pr) => {
+              const title = pr.title || '';
+              const login = loginOf(pr);
+              const labels = labelsOf(pr);
+
+              if (login === 'dependabot[bot]') {
+                return { ok: true, kind: 'exempt', reason: 'dependabot' };
+              }
+              if (labels.includes('skip-title-check')) {
+                return { ok: true, kind: 'exempt', reason: 'skip-title-check' };
+              }
+              if (RELEASE_STAMP.test(title.trim())) {
+                return { ok: true, kind: 'exempt', reason: 'release stamp' };
+              }
+
+              const matches = [...title.matchAll(ISSUE_REFERENCE)];
+              if (matches.length === 0) {
+                return { ok: false, kind: 'missing-issue', reason: 'no issue reference' };
+              }
+
+              const nonZero = matches.find((match) => parseInt(match[1], 10) !== 0);
+              if (!nonZero) {
+                const placeholder = matches.find((match) => parseInt(match[1], 10) === 0);
+                return {
+                  ok: true,
+                  kind: 'placeholder',
+                  reason: 'placeholder issue reference',
+                  placeholder: placeholder[0],
+                };
+              }
+
+              const issueNumber = parseInt(nonZero[1], 10);
+              return { ok: true, kind: 'issue', reason: `issue #${issueNumber}`, issueNumber };
+            };
+
+            function validMetadata(pr) {
+              return typeof pr.title === 'string' && typeof pr.user?.login === 'string' && pr.user.login.length > 0 &&
+                Array.isArray(pr.labels) && pr.labels.every(label => typeof label?.name === 'string');
+            }
+            const product = 'EffortlessMetrics/perl-lsp-swarm';
+            const productId = 1244101844;
+            const {payload} = context;
+            if (payload.repository?.id !== productId || payload.repository.full_name !== product ||
+                context.repo.owner + '/' + context.repo.repo !== product) {
+              throw Error('Unexpected target repository');
+            }
+            if (context.eventName === 'pull_request') {
+              const {number, pull_request: eventPr} = payload;
+              const base = eventPr.base.sha, head = eventPr.head.sha, preview = context.sha;
+              if (!['opened', 'synchronize', 'reopened'].includes(payload.action) ||
+                  !Number.isSafeInteger(number) || number <= 0 || eventPr.number !== number ||
+                  eventPr.base.repo.id !== productId || eventPr.base.ref !== 'main' ||
+                  !eventPr.head.repo?.id || !eventPr.node_id ||
+                  ![base, head, preview].every(sha => /^[a-f0-9]{40}$/.test(sha) && sha !== '0'.repeat(40)) ||
+                  new Set([base, head, preview]).size !== 3 || context.ref !== 'refs/pull/' + number + '/merge') {
+                throw Error('Invalid PR event subject');
+              }
+              const [{data: branch}, {data: commit}, {data: pr}] = await Promise.all([
+                github.rest.repos.getBranch({...context.repo, branch: 'main'}),
+                github.rest.git.getCommit({...context.repo, commit_sha: preview}),
+                github.rest.pulls.get({...context.repo, pull_number: number}),
+              ]);
+              if (branch.protected !== true || branch.commit.sha !== base || commit.sha !== preview ||
+                  commit.parents.length !== 2 || commit.parents[0].sha !== base || commit.parents[1].sha !== head ||
+                  pr.node_id !== eventPr.node_id || pr.number !== number || pr.state !== 'open' ||
+                  pr.base.repo.id !== productId || pr.base.ref !== 'main' || pr.base.sha !== base ||
+                  pr.head.repo?.id !== eventPr.head.repo.id || pr.head.sha !== head || pr.merge_commit_sha !== preview) {
+                throw Error('PR, base, head or preview moved');
+              }
+              if (!validMetadata(pr)) throw Error('Missing PR title metadata');
+              if (context.actor !== 'dependabot[bot]' && !validateTitle(pr).ok) throw Error('Missing issue reference');
+              return;
+            }
+            // ---------------------------------------------------------------
+            // Queue path (#18255). A native squash group commit has no PR
+            // association, so the authoritative queue ref names the PR instead.
+            // The ref identifies the candidate. Verify the queue entry and
+            // synthetic commit against GitHub before validating the live PR.
+            // ---------------------------------------------------------------
+            if (context.eventName === 'merge_group') {
+              const mergeGroup = context.payload.merge_group || {};
+              const headSha = mergeGroup.head_sha;
+              const baseSha = mergeGroup.base_sha;
+              const headRef = mergeGroup.head_ref;
+              const baseRef = mergeGroup.base_ref;
+              const shaPattern = /^[0-9a-f]{40}$/;
+
+              if (
+                typeof headSha !== 'string' || !shaPattern.test(headSha) ||
+                typeof baseSha !== 'string' || !shaPattern.test(baseSha) ||
+                typeof headRef !== 'string' || typeof baseRef !== 'string' ||
+                context.payload.action !== 'checks_requested' || context.sha !== headSha ||
+                headSha === baseSha || [headSha, baseSha].includes('0'.repeat(40))
+              ) {
+                core.setFailed(
+                  'merge_group payload is missing or has malformed head_ref, base_ref, head_sha, or base_sha'
+                );
+                return;
+              }
+
+              const groupBaseRef = baseRef.replace(/^refs\/heads\//, '');
+              const queueRef = headRef.replace(/^refs\/heads\//, '');
+              if (groupBaseRef !== 'main' || context.ref !== `refs/heads/${queueRef}`) {
+                core.setFailed('merge_group base_ref or runtime queue ref disagrees with the payload');
+                return;
+              }
+
+              // Match the entire native ref. The suffix is the group BASE, not
+              // the PR head or synthetic group head. Escaping the base branch
+              // keeps its characters literal and prevents partial or multiple
+              // PR components from being accepted as a singleton identity.
+              const escapedBase = groupBaseRef.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+              const match = queueRef.match(
+                new RegExp(`^gh-readonly-queue/${escapedBase}/pr-([1-9]\\d*)-${baseSha}$`)
+              );
+              const member = match ? Number(match[1]) : NaN;
+              if (!Number.isSafeInteger(member) || member <= 0) {
+                core.setFailed(
+                  `merge_group head_ref ${headRef} does not name exactly one PR on ` +
+                  `base ${groupBaseRef} with base SHA ${baseSha}`
+                );
+                return;
+              }
+
+              let current;
+              try {
+                const { data } = await github.rest.pulls.get({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  pull_number: member,
+                });
+                current = data;
+              } catch (e) {
+                core.setFailed(
+                  `merge group title validation failed: #${member}: ` +
+                  `could not re-read current title (${e.message})`
+                );
+                return;
+              }
+
+              if (
+                current.number !== member ||
+                current.state !== 'open' || current.draft !== false || current.base?.sha !== baseSha ||
+                current.base?.ref?.replace(/^refs\/heads\//, '') !== groupBaseRef ||
+                typeof current.head?.sha !== 'string' ||
+                !shaPattern.test(current.head.sha) || !current.head.ref ||
+                !current.head.repo?.node_id || current.head.repo.node_id !== context.payload.repository?.node_id
+              ) {
+                core.setFailed(
+                  `merge group title validation failed: #${member} changed state, base, ` +
+                  'or identity while queued; refusing to validate a different admission'
+                );
+                return;
+              }
+
+              // Read the mutable refs, complete queue and PR in one final observation.
+              // A waiting successor has no integration commit. A second build, an
+              // incomplete page or a queue based on a synthetic predecessor is ambiguous.
+              try {
+                // G has only B as a parent. An equal preview tree cannot distinguish
+                // two different Hs with the same contents. Read the latest head-branch
+                // activity (all types), then confirm the live queue and refs below.
+                const sourceRef = `refs/heads/${current.head.ref}`;
+                const { data: activity } = await github.request('GET /repos/{owner}/{repo}/activity', {
+                  ...context.repo, ref: sourceRef, direction: 'desc', per_page: 1,
+                  headers: { 'X-GitHub-Api-Version': '2022-11-28' },
+                });
+                const tip = activity[0];
+                if (activity.length !== 1 || tip.ref !== sourceRef || tip.after !== current.head.sha) {
+                  throw new Error('no current source branch activity proves this PR head');
+                }
+                const { repository } = await github.graphql(`
+                  query($owner: String!, $repo: String!, $branch: String!, $base: String!,
+                        $group: String!, $member: Int!) {
+                    repository(owner: $owner, name: $repo) {
+                      id
+                      base: ref(qualifiedName: $base) { target { oid } }
+                      group: ref(qualifiedName: $group) { target { ... on Commit {
+                        oid committedDate tree { oid } parents(first: 1) { totalCount nodes { oid } }
+                      } } }
+                      mergeQueue(branch: $branch) {
+                        configuration { maximumEntriesToBuild maximumEntriesToMerge mergeMethod }
+                        entries(first: 100) { totalCount pageInfo { hasNextPage } nodes {
+                          id position state enqueuedAt baseCommit { oid } headCommit { oid }
+                          pullRequest { number }
+                        } }
+                      }
+                      pullRequest(number: $member) {
+                        id headRefName headRefOid headRef { target { oid } } headRepository { id }
+                        updatedAt title isInMergeQueue mergeQueueEntry { id }
+                        labels(first: 100) { pageInfo { hasNextPage } nodes { name } }
+                        potentialMergeCommit {
+                          oid tree { oid } parents(first: 2) { totalCount nodes { oid } }
+                        }
+                      }
+                    }
+                  }`, {
+                  ...context.repo, branch: groupBaseRef, base: `refs/heads/${groupBaseRef}`,
+                  group: context.ref, member,
+                });
+                const group = repository.group.target;
+                const { configuration, entries } = repository.mergeQueue;
+                const rows = [...entries.nodes].sort((a, b) => a.position - b.position);
+                const pr = repository.pullRequest;
+                const preview = pr.potentialMergeCommit;
+                if (
+                  !repository.id || repository.id !== context.payload.repository?.node_id ||
+                  repository.base.target.oid !== baseSha || group.oid !== headSha ||
+                  configuration.maximumEntriesToBuild !== 1 || configuration.maximumEntriesToMerge !== 1 ||
+                  configuration.mergeMethod !== 'SQUASH' || entries.pageInfo.hasNextPage !== false ||
+                  !rows.length || rows.length > 100 || rows.length !== entries.totalCount ||
+                  new Set(rows.map(row => row.id)).size !== rows.length ||
+                  new Set(rows.map(row => row.pullRequest.number)).size !== rows.length ||
+                  !rows.every((row, i) => row.id && row.position === i + 1 &&
+                    Number.isSafeInteger(row.pullRequest.number) && row.pullRequest.number > 0 &&
+                    (i === 0 || (row.state === 'QUEUED' && row.baseCommit === null && row.headCommit === null)))
+                ) {
+                  throw new Error('missing, moved, or ambiguous queue, group ref or base ref');
+                }
+                const first = rows[0];
+                const head = current.head.sha;
+                if (
+                  first.pullRequest.number !== member || !['QUEUED', 'AWAITING_CHECKS', 'LOCKED', 'MERGEABLE'].includes(first.state) ||
+                  !(Date.parse(tip.timestamp) < Date.parse(first.enqueuedAt)) ||
+                  !(Date.parse(first.enqueuedAt) <= Date.parse(group.committedDate)) ||
+                  first.baseCommit?.oid !== baseSha || first.headCommit?.oid !== headSha ||
+                  pr.isInMergeQueue !== true || pr.mergeQueueEntry?.id !== first.id ||
+                  !pr.id || pr.id !== current.node_id || pr.headRefOid !== head ||
+                  pr.headRefName !== current.head.ref || pr.headRef?.target?.oid !== head ||
+                  pr.headRepository?.id !== repository.id ||
+                  pr.labels.pageInfo.hasNextPage !== false ||
+                  labelsOf(current).includes('skip-title-check') !== pr.labels.nodes.some(l => l.name === 'skip-title-check') ||
+                  pr.updatedAt !== current.updated_at || !pr.updatedAt || pr.title !== current.title ||
+                  [headSha, baseSha, '0'.repeat(40)].includes(head) ||
+                  !shaPattern.test(preview.oid) || preview.oid !== current.merge_commit_sha ||
+                  group.parents.totalCount !== 1 || group.parents.nodes[0].oid !== baseSha ||
+                  preview.parents.totalCount !== 2 || preview.parents.nodes[0].oid !== baseSha ||
+                  preview.parents.nodes[1].oid !== head || !shaPattern.test(group.tree.oid) ||
+                  group.tree.oid !== preview.tree.oid
+                ) {
+                  throw new Error('built entry, current PR head or squash tree disagrees with the group');
+                }
+              } catch (e) {
+                core.setFailed(`merge group title validation failed: #${member}: ${e.message}`);
+                return;
+              }
+
+              if (!validMetadata(current)) throw Error('Missing member title metadata');
+              const verdict = validateTitle(current);
+              if (!verdict.ok) {
+                core.setFailed(`merge group title validation failed: #${member}: ${verdict.reason}`);
+                return;
+              }
+              return;
+            }
+            throw Error('Unexpected event');
